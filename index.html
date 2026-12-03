@@ -527,10 +527,12 @@ function payPill(p){const m={unpaid:["gray","Non payé"],deposit_paid:["amber","
    rien de secret ne figure dans ce fichier. */
 const SITES = [
   { slug:"lba", nom:"Locks by Afro", initiales:"LA",
-    natif:true },                       // ce pilotage, tel qu'il existe
+    natif:true,                         // ce pilotage, tel qu'il existe
+    guardKey:"c55fcad47d5e5fd7d5629c4c5a251064" },
   { slug:"mh",  nom:"Magic Hair", initiales:"MH",
     fn:"https://mrubsuooqcgwubxgqcqi.supabase.co/functions/v1/pilotage",
-    admin:"https://magichairs.fr/admin.html" },
+    admin:"https://magichairs.fr/admin.html",
+    guardKey:"0505d7dd6e0345afaf0eaee14467d5c3" },
 ];
 
 let SITE = localStorage.getItem("nx_site") || "lba";
@@ -658,6 +660,77 @@ async function vSites() {
       </div></div>`);
   }
   zone.innerHTML = cartes.join("");
+  /* NexusGuard sous chaque carte (même ordre que SITES) */
+  SITES.forEach((s, i) => {
+    const carte = zone.children[i];
+    if (!carte || !s.guardKey) return;
+    carte.insertAdjacentHTML("beforeend",
+      `<div class="ngbloc" id="ng_${s.slug}" onclick="event.stopPropagation()">
+         <div class="muted" style="font-size:12px">NexusGuard : chargement…</div></div>`);
+    ngRafraichir(s.slug);
+  });
+}
+
+/* ============== NEXUSGUARD PAR SITE (Mes sites) ==============
+   Même mécanique que la carte NexusGuard du tableau de bord Locks :
+   même PIN NexusGuard, même fonction nexusguard-toggle, mais avec la
+   clé du site choisi. Statut lu sur site-status (lecture seule). */
+const NG = {};   // slug -> dernier statut lu
+const NG_STATUS = "https://vbepjkaynucoohhmnufu.functions.supabase.co/site-status?key=";
+
+function ngRestant(g) {
+  if (!g || !g.grace_until) return "";
+  const ms = new Date(g.grace_until).getTime() - Date.now();
+  if (ms <= 0) return "délai dépassé";
+  const j = Math.floor(ms / 864e5), h = Math.floor(ms % 864e5 / 36e5), m = Math.floor(ms % 36e5 / 6e4);
+  return (j ? j + " j " : "") + h + " h " + m + " min";
+}
+
+async function ngRafraichir(slug) {
+  const s = SITES.find(x => x.slug === slug);
+  const el = $("ng_" + slug); if (!s || !el) return;
+  try {
+    const r = await fetch(NG_STATUS + encodeURIComponent(s.guardKey), { cache: "no-store" });
+    NG[slug] = r.ok ? await r.json() : null;
+  } catch (e) { NG[slug] = null; }
+  const g = NG[slug];
+  if (!g) { el.innerHTML = '<div class="muted" style="font-size:12px">NexusGuard : statut indisponible.</div>'; return; }
+  const st = g.status || "active";
+  const label = st === "active" ? "Actif" : st === "grace" ? "En sursis — " + ngRestant(g) : "Suspendu";
+  const color = st === "active" ? "ok" : st === "grace" ? "amber" : "red";
+  const btns = st === "active"
+    ? `<button class="btn sm" onclick="ngAction('${slug}','suspended')">Suspendre</button>
+       <button class="btn sm sec" onclick="ngAction('${slug}','grace')">Sursis</button>`
+    : `<button class="btn sm sec" onclick="ngAction('${slug}','active')">Réactiver</button>
+       ${st === "grace" ? `<button class="btn sm ghost" onclick="ngAction('${slug}','grace')">Changer la période</button>` : ""}`;
+  el.innerHTML = `<div class="between" style="align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+      <div><div class="muted" style="font-size:12px">Site (NexusGuard)</div><span class="pill ${color}">${label}</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${btns}</div></div>`;
+}
+
+async function ngAction(slug, action) {
+  const s = SITES.find(x => x.slug === slug);
+  if (!s || !(await guardEnsureAuth())) return;
+  try {
+    if (action === "suspended") {
+      if (!confirm("Suspendre " + s.nom + " MAINTENANT ?\nLe site public ET son admin affichent la page de blocage.")) return;
+      const notify = confirm("Envoyer aussi l'e-mail « site suspendu » au client ?\nOK = envoyer · Annuler = ne rien envoyer");
+      const d = await guardApi("suspended", { site_key: s.guardKey, notify });
+      toast(d.email_sent ? "Site suspendu, e-mail envoyé." : "Site suspendu (aucun e-mail envoyé).");
+    } else if (action === "grace") {
+      const days = prompt("Période de sursis pour " + s.nom + " (jours, 1 à 60).\nLe compte à rebours repart d'aujourd'hui.", "7");
+      if (days === null) return;
+      if (!confirm("Attention : le sursis envoie automatiquement un e-mail de relance au client.\nContinuer ?")) return;
+      const d = await guardApi("grace", { site_key: s.guardKey, days: parseInt(days, 10) || 7 });
+      toast(d.email_sent ? "Sursis activé, e-mail envoyé." : "Sursis activé (e-mail non envoyé).");
+    } else if (action === "active") {
+      if (!confirm("Réactiver " + s.nom + " immédiatement ?")) return;
+      await guardApi("active", { site_key: s.guardKey });
+      toast(s.nom + " réactivé.");
+    }
+  } catch (e) { if (e.message !== "auth") toast(e.message); }
+  await ngRafraichir(slug);
+  if (s.natif) refreshGuard();   // garde la carte du tableau de bord Locks à jour
 }
 
 /* ============== MODULES D'UN SITE ============== */
